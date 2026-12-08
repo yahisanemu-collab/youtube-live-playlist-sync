@@ -1,4 +1,4 @@
-# YouTubePlaylistSync V1-1
+# YouTubePlaylistSync
 
 自身が管理するYouTubeチャンネルの配信予定を一つの再生リストに集約するGoogle Apps Scriptプロジェクトです。スプレッドシートのメニューから操作できます。YouTubeのチャンネルの冒頭に、配信予定一覧を表示するなどの使い方を想定しており、5チャンネルまで管理できます。
 
