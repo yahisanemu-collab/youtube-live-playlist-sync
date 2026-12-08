@@ -1,8 +1,8 @@
 const SHEETS = {
   '設定': ['項目', '値'],
   'チャンネル': ['有効', 'チャンネルID・URL', '認証・取得結果'],
-  '配信一覧': ['動画ID', 'チャンネルID', 'タイトル', '開始予定', '判定', '確認結果'],
-  '管理データ': ['動画ID', 'チャンネルID', '連続消失', '開始予定', '確認結果', '予定操作'],
+  '配信一覧': ['動画ID', 'チャンネルID', 'タイトル', '開始予定', '自動判定', '配信ストリーム'],
+  '管理データ': ['動画ID', 'チャンネルID', '連続消失', '開始予定', '自動判定', '予定操作'],
   'ログ': ['日時', '処理', '結果', '詳細', 'YouTube API 推定消費']
 };
 const DEFAULTS = {playlistId: '', ownerChannelId: '', intervalMinutes: 5, manualOrder: false, pinnedVideoId: ''};
@@ -518,19 +518,12 @@ function collect_(ctx, cfg) {
 
 function memory_() {
   const memory = new Map();
-  for (const [id, channel, count, time, review] of rows_('管理データ')) {
+  for (const [id, channel, count, time] of rows_('管理データ')) {
     if (VIDEO.test(id)) memory.set(id, {
       channel: CHANNEL.test(channel) ? channel : '',
       count: Number(count) === 1 || Number(count) >= 2 ? Math.min(2, Number(count)) : 0,
-      time: dateValue_(time),
-      review: ['公開ライブ', '対象外'].includes(review) ? review : ''
+      time: dateValue_(time)
     });
-  }
-  for (const [id, , , , , review] of rows_('配信一覧')) {
-    if (!VIDEO.test(id)) continue;
-    const previous = memory.get(id) || {channel: '', count: 0, time: ''};
-    previous.review = ['公開ライブ', '対象外'].includes(review) ? review : '';
-    memory.set(id, previous);
   }
   return memory;
 }
@@ -567,20 +560,18 @@ function inspectMissing_(ctx, cfg, data, memory) {
 function decide_(cfg, data, memory, checked, advance) {
   const decisions = new Map();
   for (const [id, item] of data.candidates) {
-    const previous = memory.get(id) || {};
-    const review = previous.review || '';
     let action = '保留';
-    let reason = item.bound ? '公開ライブか確認待ち' : '配信方法・公開範囲の確認待ち';
+    let reason = item.bound ? '配信状態を確認できません' : '配信ストリーム未確認（自動で再判定）';
     if (item.privacy !== 'public' ||
-        ['complete', 'revoked'].includes(item.lifecycle) || review === '対象外') {
+        ['complete', 'revoked'].includes(item.lifecycle)) {
       action = '削除';
       reason = '対象外';
-    } else if (review === '公開ライブ' &&
+    } else if (item.bound &&
         ['created', 'ready', 'testStarting', 'testing', 'liveStarting', 'live'].includes(item.lifecycle)) {
       action = '同期';
       reason = '同期対象（' + item.lifecycle + '）';
     }
-    decisions.set(id, {...item, review, action, reason, count: 0});
+    decisions.set(id, {...item, action, reason, count: 0});
   }
   for (const [id, hint] of checked.known) {
     if (decisions.has(id)) continue;
@@ -591,9 +582,9 @@ function decide_(cfg, data, memory, checked, advance) {
     let action = '保留';
     let reason = '所属または取得状態を確認できません';
     if (channel && !data.failed.has(channel)) {
-      if (!cfg.ids.includes(channel) || previous.review === '対象外') {
+      if (!cfg.ids.includes(channel)) {
         action = '削除';
-        reason = '監視外・監視解除・確認済み対象外';
+        reason = '監視外・監視解除';
       } else if (checked.individual.has(id)) {
         const live = video && video.liveStreamingDetails;
         const state = video && video.snippet.liveBroadcastContent;
@@ -621,7 +612,7 @@ function decide_(cfg, data, memory, checked, advance) {
     }
     // 取得失敗は連続する正常取得の回数を進めない。
     decisions.set(id, {
-      id, channel, count, action, reason, review: previous.review || '',
+      id, channel, count, action, reason,
       time: (video && video.liveStreamingDetails && dateValue_(video.liveStreamingDetails.scheduledStartTime)) ||
         previous.time || ''
     });
@@ -672,14 +663,14 @@ function showPlan_(data, decisions, plan, old, advance) {
   const streamRows = [...data.candidates.values()].filter(item => item.privacy === 'public')
     .map(item => {
       const decision = decisions.get(item.id);
-      return [item.id, item.channel, item.title, item.time ? new Date(item.time) : '', decision.reason, decision.review];
+      return [item.id, item.channel, item.title, item.time ? new Date(item.time) : '', decision.reason, item.bound ? '紐づけあり' : '未確認'];
     });
   const currentIds = new Set(data.current.map(row => row.video));
   const states = [...decisions.values()].filter(item =>
     item.action !== '削除' || currentIds.has(item.id) || data.candidates.has(item.id));
   const stateRows = states.map(item => [
     item.id, item.channel, advance ? item.count : (old.get(item.id) || {}).count || 0,
-    item.time ? new Date(item.time) : '', item.review, (byVideo.get(item.id) || [item.reason]).join(' / ')
+    item.time ? new Date(item.time) : '', item.reason, (byVideo.get(item.id) || [item.reason]).join(' / ')
   ]);
   write_('管理データ', stateRows);
   write_('配信一覧', streamRows);

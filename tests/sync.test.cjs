@@ -95,8 +95,7 @@ function mock({approved = true} = {}) {
       memory = new Map([...decisions].map(([id, row]) => [id, {
         channel: row.channel,
         count: advance ? row.count : old.get(id)?.count || 0,
-        time: row.time,
-        review: row.review
+        time: row.time
       }]));
     }
   });
@@ -108,13 +107,10 @@ function mock({approved = true} = {}) {
     items.push({
       id, mockStatus: options.state === 'live' ? 'active' : 'upcoming',
       snippet: {channelId: channel, title: options.title || id, scheduledStartTime: options.time === undefined ? time : options.time},
-      contentDetails: {boundStreamId: 'bound'},
+      contentDetails: options.bound === false ? {} : {boundStreamId: 'bound'},
       status: {privacyStatus: options.privacy || 'public', lifeCycleStatus: options.state || 'ready'}
     });
     broadcasts.set(channel, items);
-    if (options.review !== false) memory.set(id, {
-      channel, count: 0, time, review: options.review || '公開ライブ'
-    });
     videos.set(id, {
       id, snippet: {channelId: channel, liveBroadcastContent: 'upcoming'},
       status: {privacyStatus: options.privacy || 'public'}, liveStreamingDetails: {scheduledStartTime: time}
@@ -135,15 +131,15 @@ function mock({approved = true} = {}) {
   };
 }
 
-test('adds, orders, deduplicates, excludes reviewed premieres and restores a manually removed stream', () => {
+test('adds, orders, deduplicates, excludes unlisted and revoked videos and restores a manually removed stream', () => {
   const m = mock();
   m.add(7, second, {time: ''});
   m.add(3, second, {state: 'live'});
   m.add(4, first);
   m.add(2, first);
   m.add(6, first, {privacy: 'unlisted'});
-  m.add(8, first, {review: false});
-  m.add(9, first, {review: '対象外'});
+  m.add(8, first, {bound: false});
+  m.add(9, first, {state: 'revoked'});
   m.putCurrent(3, second);
   m.putCurrent(3, second);
   m.putCurrent(6, first);
@@ -325,7 +321,7 @@ test('pins a confirmed stream ahead of earlier streams and restores the default 
   const m = mock();
   m.add(1, first);
   m.add(2, second, {time: '2027-01-03T03:00:00Z'});
-  m.add(3, first, {review: false});
+  m.add(3, first, {bound: false});
   m.cfg.pinnedVideoId = vid(2);
   m.sync();
   assert.deepEqual(m.order(), [2, 1].map(vid));
@@ -350,4 +346,16 @@ test('parses a pinned video ID or a supported YouTube link', () => {
   assert.equal(parse('https://youtu.be/' + id), id);
   assert.equal(parse('https://www.youtube.com/watch?feature=share&v=' + id), id);
   assert.throws(() => parse('https://example.org/watch?v=' + id), /pinnedVideoId/);
+});
+
+test('automatically adds a public candidate when the next scan finds a bound stream', () => {
+  const m = mock();
+  m.add(1, first, {bound: false});
+  m.add(2, first, {privacy: 'private'});
+  assert.equal(m.sync(), 0);
+  assert.deepEqual(m.order(), []);
+  m.broadcasts.get(first)[0].contentDetails.boundStreamId = 'new-stream';
+  assert.equal(m.sync(), 1);
+  assert.deepEqual(m.order(), [vid(1)]);
+  assert.equal(m.sync(), 0);
 });
