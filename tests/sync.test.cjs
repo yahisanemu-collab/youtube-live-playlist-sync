@@ -345,7 +345,7 @@ test('parses a pinned video ID or a supported YouTube link', () => {
   assert.equal(parse('https://www.youtube.com/live/' + id + '?si=example'), id);
   assert.equal(parse('https://youtu.be/' + id), id);
   assert.equal(parse('https://www.youtube.com/watch?feature=share&v=' + id), id);
-  assert.throws(() => parse('https://example.org/watch?v=' + id), /pinnedVideoId/);
+  assert.throws(() => parse('https://example.org/watch?v=' + id), /先頭に固定する配信/);
 });
 
 test('automatically adds a public candidate when the next scan finds a bound stream', () => {
@@ -358,4 +358,68 @@ test('automatically adds a public candidate when the next scan finds a bound str
   assert.equal(m.sync(), 1);
   assert.deepEqual(m.order(), [vid(1)]);
   assert.equal(m.sync(), 0);
+});
+
+test('maps all six interval choices to valid clock trigger methods', () => {
+  const sandbox = vm.createContext({});
+  vm.runInContext(source, sandbox);
+  const {parse, schedule} = vm.runInContext('({parse: intervalMinutes_, schedule: scheduleBuilder_})', sandbox);
+  const builder = {
+    everyMinutes: value => ['minutes', value],
+    everyHours: value => ['hours', value],
+    everyDays: value => ['days', value]
+  };
+  for (const [label, method, value] of [
+    ['5分', 'minutes', 5], ['15分', 'minutes', 15], ['30分', 'minutes', 30],
+    ['60分', 'hours', 1], ['12時間', 'hours', 12], ['24時間', 'days', 1]
+  ]) {
+    assert.deepEqual(schedule(builder, parse(label)), [method, value]);
+  }
+  assert.throws(() => parse(10), /更新間隔/);
+});
+
+test('migrates existing settings in place and preserves a blank optional pin', () => {
+  const values = [
+    ['項目', '値'],
+    ['playlistId', playlist],
+    ['ownerChannelId', owner],
+    ['intervalMinutes', 10],
+    ['manualOrder', true],
+    ['pinnedVideoId', '']
+  ];
+  const validation = {
+    requireValueInList(options) {
+      assert.deepEqual(Array.from(options), ['5分', '15分', '30分', '60分', '12時間', '24時間']);
+      return this;
+    },
+    requireCheckbox() { return this; },
+    setAllowInvalid() { return this; },
+    build() { return {}; }
+  };
+  const sheet = {
+    getDataRange: () => ({getValues: () => values}),
+    getRange: row => ({
+      setValues: ([entry]) => { values[row - 1] = Array.from(entry); },
+      setDataValidation() {}, setNumberFormat() {}, setWrap() {}
+    }),
+    setColumnWidth() {}
+  };
+  const sandbox = vm.createContext({
+    SpreadsheetApp: {newDataValidation: () => validation},
+    mockRows: () => values.slice(1)
+  });
+  vm.runInContext(source + '\nrows_ = mockRows;', sandbox);
+  const {setup, read, pin} = vm.runInContext(
+    '({setup: setupSettings_, read: readSettings_, pin: pinnedVideo_})', sandbox
+  );
+  setup(sheet);
+  setup(sheet);
+  assert.deepEqual(values.slice(1).map(row => row.slice(0, 2)), [
+    ['同期先の再生リスト', playlist], ['再生リストの所有者', owner],
+    ['更新間隔', '5分'], ['手動並び順を確認', true], ['先頭に固定する配信', '']
+  ]);
+  assert.ok(values.slice(1).every(row => row[2]));
+  assert.equal(read().ownerChannelId, owner);
+  assert.equal(read().manualOrder, true);
+  assert.equal(pin(read().pinnedVideoId), '');
 });

@@ -1,14 +1,20 @@
 const SHEETS = {
-  '設定': ['項目', '値'],
+  '設定': ['項目', '値', '説明'],
   'チャンネル': ['有効', 'チャンネルID・URL', '認証・取得結果'],
   '配信一覧': ['動画ID', 'チャンネルID', 'タイトル', '開始予定', '自動判定', '配信ストリーム'],
   '管理データ': ['動画ID', 'チャンネルID', '連続消失', '開始予定', '自動判定', '予定操作'],
   'ログ': ['日時', '処理', '結果', '詳細', 'YouTube API 推定消費']
 };
-const DEFAULTS = {playlistId: '', ownerChannelId: '', intervalMinutes: 5, manualOrder: false, pinnedVideoId: ''};
+const SETTINGS = {
+  playlistId: ['同期先の再生リスト', '', '専用の YouTube 再生リストの ID または URL を入力します。'],
+  ownerChannelId: ['再生リストの所有者', '', '所有チャンネルの UC ID または /channel/UC… の URL を入力します。'],
+  intervalMinutes: ['更新間隔', '5分', '定期実行の間隔を選びます。変更後は「定期実行を開始・間隔を更新」を実行します。'],
+  manualOrder: ['手動並び順を確認', false, 'YouTube 側で再生リストを手動並び順に設定してからチェックします。'],
+  pinnedVideoId: ['先頭に固定する配信', '', '任意です。配信の動画 ID または URL を1件入力します。空欄なら通常の順番で同期します。']
+};
 const CHANNEL = /^UC[\w-]{22}$/;
 const VIDEO = /^[\w-]{11}$/;
-const INTERVALS = [1, 5, 10, 15, 30];
+const INTERVALS = {'5分': 5, '15分': 15, '30分': 30, '60分': 60, '12時間': 720, '24時間': 1440};
 const QUOTA_KEY = 'youtubeQuota';
 const OWNER_KEY = 'operatorKey';
 
@@ -58,17 +64,63 @@ function setup() {
     ss.getSheetByName('配信一覧').getRange('D:D').setNumberFormat('yyyy/mm/dd hh:mm:ss');
     ss.getSheetByName('管理データ').getRange('D:D').setNumberFormat('yyyy/mm/dd hh:mm:ss');
     ss.getSheetByName('ログ').getRange('A:A').setNumberFormat('yyyy/mm/dd hh:mm:ss');
-    const settings = ss.getSheetByName('設定');
-    const existing = new Set(rows_('設定').map(row => row[0]));
-    for (const [key, value] of Object.entries(DEFAULTS)) {
-      if (!existing.has(key)) {
-        settings.appendRow([key, value]);
-        if (key === 'manualOrder') settings.getRange(settings.getLastRow(), 2).insertCheckboxes();
-      }
-    }
+    setupSettings_(ss.getSheetByName('設定'));
   } finally {
     lock.releaseLock();
   }
+}
+
+function setupSettings_(sheet) {
+  const rows = sheet.getDataRange().getValues().slice(1);
+  for (const [key, [label, defaultValue, description]] of Object.entries(SETTINGS)) {
+    let index = rows.findIndex(row => row[0] === label);
+    if (index < 0) index = rows.findIndex(row => row[0] === key);
+    let value = index < 0 ? defaultValue : rows[index][1];
+    if (key === 'intervalMinutes') {
+      // 旧版の 1分・10分は新しい選択肢にないため、初期値へ移行する。
+      const legacyMinutes = Number(value);
+      value = [0, 1, 10].includes(legacyMinutes)
+        ? defaultValue : intervalLabel_(legacyMinutes) || value;
+    }
+    if (index < 0) {
+      sheet.appendRow([label, value, description]);
+      index = sheet.getLastRow() - 2;
+    } else {
+      sheet.getRange(index + 2, 1, 1, 3).setValues([[label, value, description]]);
+    }
+    const cell = sheet.getRange(index + 2, 2);
+    if (key === 'intervalMinutes') {
+      cell.setDataValidation(SpreadsheetApp.newDataValidation()
+        .requireValueInList(Object.keys(INTERVALS), true).setAllowInvalid(false).build());
+    } else if (key === 'manualOrder') {
+      cell.setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+    } else if (key === 'pinnedVideoId') {
+      cell.setNumberFormat('@');
+    }
+  }
+  sheet.setColumnWidth(1, 175);
+  sheet.setColumnWidth(2, 300);
+  sheet.getRange('C:C').setWrap(true);
+  sheet.setColumnWidth(3, 420);
+}
+
+function readSettings_() {
+  const values = new Map(rows_('設定'));
+  return Object.fromEntries(Object.entries(SETTINGS).map(([key, [label]]) => [
+    key, values.has(label) ? values.get(label) : values.get(key)
+  ]));
+}
+
+function intervalLabel_(minutes) {
+  return Object.keys(INTERVALS).find(label => INTERVALS[label] === minutes);
+}
+
+function intervalMinutes_(value) {
+  const minutes = INTERVALS[value] || Number(value);
+  if (!intervalLabel_(minutes)) {
+    throw Error('更新間隔は ' + Object.keys(INTERVALS).join('・') + ' から選択してください。');
+  }
+  return minutes;
 }
 
 function operator_() {
@@ -346,8 +398,7 @@ function channelInput_(raw) {
   throw Error('チャンネルには UC ID、@ハンドル、または対応する YouTube URL を入力してください。');
 }
 
-function ownerHint_() {
-  const settings = Object.fromEntries(rows_('設定'));
+function ownerHint_(settings = readSettings_()) {
   return channelInput_(settings.ownerChannelId);
 }
 
@@ -367,19 +418,18 @@ function pinnedVideo_(raw) {
   const watch = watchUrl && watchUrl[1].match(/[?&]v=([\w-]{11})(?=&|$)/);
   const direct = value.match(/^https?:\/\/(?:(?:www\.|m\.)?youtube\.com\/live\/|youtu\.be\/)([\w-]{11})(?=[/?#]|$)/i);
   if (watch || direct) return (watch || direct)[1];
-  throw Error('pinnedVideoId に動画 ID または YouTube の配信 URL を入力してください。');
+  throw Error('「先頭に固定する配信」に動画 ID または YouTube の配信 URL を入力してください。');
 }
 
 function config_(ctx) {
-  const settings = Object.fromEntries(rows_('設定'));
+  const settings = readSettings_();
   const raw = String(settings.playlistId || '').trim();
   const url = raw.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:playlist|watch)\?[^#]*$/i);
   const playlist = url ? (raw.match(/[?&]list=([\w-]+)(?:&|$)/) || [])[1] : raw;
   if (!playlist || !/^PL[\w-]+$/.test(playlist)) throw Error('専用再生リストの ID または URL を設定してください。');
-  const owner = ownerHint_();
+  const owner = ownerHint_(settings);
   if (!CHANNEL.test(owner)) throw Error('所有者には UC ID または /channel/UC… URL を設定してください。');
-  const interval = Number(settings.intervalMinutes);
-  if (!INTERVALS.includes(interval)) throw Error('実行間隔は 1・5・10・15・30 分から選択してください。');
+  const interval = intervalMinutes_(settings.intervalMinutes);
   const channels = [];
   const seen = new Set();
   const saved = JSON.parse(ctx.props.getProperty('monitoredChannels') || '[]');
@@ -408,7 +458,7 @@ function pair_(cfg) {
 }
 
 function assertReady_(ctx, cfg) {
-  if (!cfg.manualOrder) throw Error('YouTube 側を手動並び順に設定し、設定シートの manualOrder をオンにしてください。');
+  if (!cfg.manualOrder) throw Error('YouTube 側を手動並び順に設定し、設定シートの「手動並び順を確認」をオンにしてください。');
   if (ctx.props.getProperty('approvedPlaylist') !== pair_(cfg)) {
     throw Error('この出力先の事前確認を実行してください。');
   }
@@ -734,7 +784,7 @@ function preview() {
     // 確認をやり直す場合も、同意前は定期実行による書き込みを止める。
     ctx.props.deleteProperty('approvedPlaylist');
     const cfg = config_(ctx);
-    if (!cfg.manualOrder) throw Error('YouTube 側を手動並び順に設定して manualOrder をオンにしてください。');
+    if (!cfg.manualOrder) throw Error('YouTube 側を手動並び順に設定して「手動並び順を確認」をオンにしてください。');
     const plan = scan_(ctx, cfg, false);
     if (plan.failed.size || ctx.warnings.length) throw Error('取得エラーを解消してから事前確認を実行してください。');
     return {
@@ -783,17 +833,23 @@ function rebuild() {
   ui.alert(count + ' 件の操作を検証しました。取得状況はログを確認してください。');
 }
 
+function scheduleBuilder_(builder, minutes) {
+  if (minutes < 60) return builder.everyMinutes(minutes);
+  if (minutes < 1440) return builder.everyHours(minutes / 60);
+  return builder.everyDays(1);
+}
+
 function startSchedule() {
   const minutes = run_('定期実行の開始', ctx => {
     const cfg = config_(ctx);
     assertReady_(ctx, cfg);
     const existing = ScriptApp.getProjectTriggers().filter(trigger => trigger.getHandlerFunction() === 'scheduledSync');
-    const trigger = ScriptApp.newTrigger('scheduledSync').timeBased().everyMinutes(cfg.interval).create();
+    const trigger = scheduleBuilder_(ScriptApp.newTrigger('scheduledSync').timeBased(), cfg.interval).create();
     ctx.props.setProperties({triggerId: trigger.getUniqueId(), triggerInterval: String(cfg.interval)});
     for (const previous of existing) ScriptApp.deleteTrigger(previous);
     return cfg.interval;
   });
-  SpreadsheetApp.getUi().alert(minutes + ' 分間隔で定期実行を設定しました。');
+  SpreadsheetApp.getUi().alert(intervalLabel_(minutes) + '間隔で定期実行を設定しました。');
 }
 
 function stopSchedule() {
