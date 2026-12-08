@@ -5,7 +5,7 @@ const SHEETS = {
   '管理データ': ['動画ID', 'チャンネルID', '連続消失', '開始予定', '確認結果', '予定操作'],
   'ログ': ['日時', '処理', '結果', '詳細', 'YouTube API 推定消費']
 };
-const DEFAULTS = {playlistId: '', ownerChannelId: '', intervalMinutes: 5, manualOrder: false};
+const DEFAULTS = {playlistId: '', ownerChannelId: '', intervalMinutes: 5, manualOrder: false, pinnedVideoId: ''};
 const CHANNEL = /^UC[\w-]{22}$/;
 const VIDEO = /^[\w-]{11}$/;
 const INTERVALS = [1, 5, 10, 15, 30];
@@ -360,6 +360,16 @@ function resolveChannel_(ctx, raw, credential) {
   return channels[0].id;
 }
 
+function pinnedVideo_(raw) {
+  const value = String(raw || '').trim();
+  if (!value || VIDEO.test(value)) return value;
+  const watchUrl = value.match(/^https?:\/\/(?:www\.|m\.)?youtube\.com\/watch(\?[^#]+)/i);
+  const watch = watchUrl && watchUrl[1].match(/[?&]v=([\w-]{11})(?=&|$)/);
+  const direct = value.match(/^https?:\/\/(?:(?:www\.|m\.)?youtube\.com\/live\/|youtu\.be\/)([\w-]{11})(?=[/?#]|$)/i);
+  if (watch || direct) return (watch || direct)[1];
+  throw Error('pinnedVideoId に動画 ID または YouTube の配信 URL を入力してください。');
+}
+
 function config_(ctx) {
   const settings = Object.fromEntries(rows_('設定'));
   const raw = String(settings.playlistId || '').trim();
@@ -389,7 +399,8 @@ function config_(ctx) {
   if (saved.some(id => !seen.has(id))) {
     throw Error('監視解除するときは元のチャンネルを残して FALSE に変更し、同期してください。');
   }
-  return {owner, playlist, interval, channels, ids, manualOrder: settings.manualOrder === true};
+  return {owner, playlist, interval, channels, ids, manualOrder: settings.manualOrder === true,
+    pinnedVideoId: pinnedVideo_(settings.pinnedVideoId)};
 }
 
 function pair_(cfg) {
@@ -620,6 +631,8 @@ function decide_(cfg, data, memory, checked, advance) {
 
 function plan_(cfg, current, decisions) {
   const ordered = [...decisions.values()].filter(item => item.action === '同期').sort((a, b) => {
+    const priority = Number(b.id === cfg.pinnedVideoId) - Number(a.id === cfg.pinnedVideoId);
+    if (priority) return priority;
     const difference = (a.time ? Date.parse(a.time) : Infinity) - (b.time ? Date.parse(b.time) : Infinity);
     return difference || cfg.ids.indexOf(a.channel) - cfg.ids.indexOf(b.channel) ||
       (a.id < b.id ? -1 : Number(a.id > b.id));

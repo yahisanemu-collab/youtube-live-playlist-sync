@@ -320,3 +320,34 @@ test('an explicitly disabled channel is removed while the other monitored channe
   assert.equal(m.sync(), 1);
   assert.deepEqual(m.order(), [vid(2)]);
 });
+
+test('pins a confirmed stream ahead of earlier streams and restores the default order when cleared', () => {
+  const m = mock();
+  m.add(1, first);
+  m.add(2, second, {time: '2027-01-03T03:00:00Z'});
+  m.add(3, first, {review: false});
+  m.cfg.pinnedVideoId = vid(2);
+  m.sync();
+  assert.deepEqual(m.order(), [2, 1].map(vid));
+  m.cfg.pinnedVideoId = vid(3);
+  m.sync();
+  assert.deepEqual(m.order(), [1, 2].map(vid));
+  m.cfg.pinnedVideoId = vid(2);
+  m.sync();
+  m.cfg.pinnedVideoId = '';
+  m.sync();
+  assert.deepEqual(m.order(), [1, 2].map(vid));
+});
+
+test('parses a pinned video ID or a supported YouTube link', () => {
+  const sandbox = vm.createContext({});
+  vm.runInContext(source, sandbox);
+  const parse = vm.runInContext('pinnedVideo_', sandbox);
+  const id = vid(42);
+  assert.equal(parse(''), '');
+  assert.equal(parse(id), id);
+  assert.equal(parse('https://www.youtube.com/live/' + id + '?si=example'), id);
+  assert.equal(parse('https://youtu.be/' + id), id);
+  assert.equal(parse('https://www.youtube.com/watch?feature=share&v=' + id), id);
+  assert.throws(() => parse('https://example.org/watch?v=' + id), /pinnedVideoId/);
+});
